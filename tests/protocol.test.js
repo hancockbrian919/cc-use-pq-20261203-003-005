@@ -157,7 +157,7 @@ test('馆站客户端区分已签名业务拒绝和无法确认的远端返回',
 test('目录校验拒绝馆站重用公钥和归还协定引用错误', async t => {
   const rig = await setup(t)
   const config = rig.bundle.directory
-  assert.equal(readDirectory(config).channels.size, 2)
+  assert.equal(readDirectory(config).channels.size, 3)
   const reused = structuredClone(config)
   reused.members[1].keys[0].publicKey = reused.members[0].keys[0].publicKey
   assert.throws(() => readDirectory(reused), /重复标识/)

@@ -49,6 +49,7 @@ export function demoBundle(now = Date.now()) {
     channels: [
       { owner: 'river-lib', borrower: 'garden-lib', returnHubs: ['hill-lib'] },
       { owner: 'lake-lib', borrower: 'hill-lib', returnHubs: [] },
+      { owner: 'river-lib', borrower: 'lake-lib', returnHubs: ['hill-lib'], bilateral: true },
     ],
     inventory: [
       { id: 'copy-river', owner: 'river-lib', label: '渡口藏书样本' },

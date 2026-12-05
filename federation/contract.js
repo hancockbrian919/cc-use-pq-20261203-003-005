@@ -105,8 +105,11 @@ export function base64url(value, field, bytes) {
 }
 
 export const FINDINGS = Object.freeze(['intact', 'repaired', 'unsafe'])
+export const CONDITIONS = Object.freeze(['intact', 'review'])
+export const HANDOVER_ACTIONS = Object.freeze(['surrender', 'takeover', 'prerecord'])
 
-export const OPERATIONS = Object.freeze(['dispatch', 'receive', 'return', 'shelve', 'inspect'])
+export const OPERATIONS = Object.freeze(['dispatch', 'receive', 'return', 'shelve', 'inspect',
+  ...HANDOVER_ACTIONS])
 export const ACTIONS = Object.freeze([...OPERATIONS, 'status', 'receipt', 'activity'])
 
 const envelopes = ['version', 'audience', 'sender', 'keyId', 'sentAt', 'messageId', 'action', 'body']
@@ -140,8 +143,10 @@ function transferBody(action, body) {
     required = [...transferFields, 'borrower']
   } else if (action === 'inspect') {
     required = [...transferFields, 'inspectionId', 'finding']
+  } else if (HANDOVER_ACTIONS.includes(action)) {
+    required = [...transferFields, 'handoverId', 'fromStation', 'toStation']
   }
-  const optional = action === 'return' ? ['condition'] : []
+  const optional = ['return', 'takeover'].includes(action) ? ['condition'] : []
   shape(body, 'body', required, optional)
   identifier(body.copyId, 'body.copyId')
   identifier(body.transferId, 'body.transferId')
@@ -153,8 +158,13 @@ function transferBody(action, body) {
     identifier(body.inspectionId, 'body.inspectionId')
     enumeration(body.finding, 'body.finding', FINDINGS)
   }
-  if (action === 'return' && Object.hasOwn(body, 'condition')) {
-    enumeration(body.condition, 'body.condition', ['intact', 'review'])
+  if (HANDOVER_ACTIONS.includes(action)) {
+    identifier(body.handoverId, 'body.handoverId')
+    identifier(body.fromStation, 'body.fromStation')
+    identifier(body.toStation, 'body.toStation')
+  }
+  if (['return', 'takeover'].includes(action) && Object.hasOwn(body, 'condition')) {
+    enumeration(body.condition, 'body.condition', CONDITIONS)
   }
 }
 

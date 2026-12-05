@@ -96,6 +96,13 @@ export function statements(db) {
     `),
     addAccess: db.prepare('INSERT INTO event_access VALUES (?, ?)'),
     transfer: db.prepare('SELECT copy_id, opened_at, closed_at FROM transfers WHERE id = ?'),
+    latestTransferEvent: db.prepare(`
+      SELECT e.payload
+      FROM transfers t JOIN events e ON e.copy_id = t.copy_id
+      WHERE t.id = ? AND e.sequence <= COALESCE(t.closed_at, 9223372036854775807)
+        AND json_extract(e.payload, '$.next.transfer') IS NOT NULL
+      ORDER BY e.sequence DESC LIMIT 1
+    `),
     startTransfer: db.prepare('INSERT INTO transfers VALUES (?, ?, ?, NULL)'),
     inspection: db.prepare('SELECT sequence FROM inspections WHERE owner = ? AND inspection_id = ?'),
     addInspection: db.prepare('INSERT INTO inspections VALUES (?, ?, ?)'),

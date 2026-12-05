@@ -5,7 +5,8 @@ import {
 import { verifyEnvelope } from './wire.js'
 
 const MEMBER_STATES = ['active', 'return-only', 'suspended']
-const RETURN_ACTIONS = new Set(['return', 'shelve', 'inspect', 'status', 'receipt', 'activity'])
+const RETURN_ACTIONS = new Set(['return', 'shelve', 'inspect', 'surrender', 'takeover', 'prerecord',
+  'status', 'receipt', 'activity'])
 
 function publicKey(value, field) {
   let key
@@ -60,7 +61,7 @@ function readMember(value) {
 function readChannels(channels, members) {
   const result = new Map()
   for (const channel of list(channels, 'channels', 4096)) {
-    shape(channel, 'channel', ['owner', 'borrower', 'returnHubs'])
+    shape(channel, 'channel', ['owner', 'borrower', 'returnHubs'], ['bilateral'])
     const owner = identifier(channel.owner, 'channel.owner')
     const borrower = identifier(channel.borrower, 'channel.borrower')
     if (!members.has(owner) || !members.has(borrower) || owner === borrower) {
@@ -77,7 +78,13 @@ function readChannels(channels, members) {
         invalid('channel.returnHubs', '代收馆应为通道双方以外的登记馆站')
       }
     }
-    result.set(key, Object.freeze(hubs.sort()))
+    if (Object.hasOwn(channel, 'bilateral') && typeof channel.bilateral !== 'boolean') {
+      invalid('channel.bilateral', '双边核对标记应为布尔值')
+    }
+    result.set(key, Object.freeze({
+      returnHubs: Object.freeze(hubs.sort()),
+      bilateral: channel.bilateral ?? false,
+    }))
   }
   return result
 }

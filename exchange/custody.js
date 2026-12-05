@@ -1,5 +1,8 @@
 import { Fault } from '../federation/contract.js'
 import { approveDispatch } from '../federation/directory.js'
+import {
+  availableActions, handoverReceipt, prerecord, surrender, takeover,
+} from './handover.js'
 import { examine, inspectionReceipt, reviewFrom } from './inspection.js'
 
 export function initialCopy({ id, owner }) {
@@ -38,8 +41,18 @@ export function currentRights(copy, member) {
   if (transfer.returnHub === member) {
     return ['return-hub']
   }
-  if (copy.phase === 'loaned' && transfer.allowedHubs.includes(member)) {
-    return ['eligible-return-hub']
+  if (transfer.bilateral && ['loaned', 'returning'].includes(copy.phase)
+      && transfer.handovers.some(handover =>
+        handover.from === member || handover.to === member)) {
+    return ['handover-party']
+  }
+  if (transfer.allowedHubs.includes(member)) {
+    if (transfer.bilateral && copy.phase === 'returning') {
+      return ['return-hub']
+    }
+    if (copy.phase === 'loaned') {
+      return ['eligible-return-hub']
+    }
   }
   return []
 }
@@ -65,17 +78,19 @@ function dispatch(copy, actor, body, directory, now) {
     throw unavailable()
   }
   phase(copy, 'available')
-  const allowedHubs = approveDispatch(directory, copy.owner, body.borrower)
+  const channel = approveDispatch(directory, copy.owner, body.borrower)
   return advance(copy, 'dispatched', copy.owner, {
     id: body.transferId,
     borrower: body.borrower,
-    allowedHubs: [...allowedHubs],
+    allowedHubs: [...channel.returnHubs],
+    bilateral: channel.bilateral,
     dispatchPolicy: directory.revision,
     dispatchedAt: now,
     receivedAt: null,
     returnedAt: null,
     returnHub: null,
     condition: null,
+    handovers: [],
   })
 }
 
@@ -88,6 +103,9 @@ function receive(copy, actor, transfer, now) {
 }
 
 function acceptReturn(copy, actor, body, transfer, now) {
+  if (transfer.bilateral) {
+    conflict('BILATERAL_RETURN_BLOCKED', '双边核对线路不能使用单方直接归还，须由交出与接管报告共同确认')
+  }
   if (actor.id !== copy.owner && actor.id !== transfer.borrower && !transfer.allowedHubs.includes(actor.id)) {
     throw unavailable()
   }
@@ -105,6 +123,10 @@ function shelve(copy, actor, transfer, now) {
     throw unavailable()
   }
   phase(copy, 'returning')
+  if (transfer.bilateral && copy.currentHolder !== copy.owner) {
+    conflict('TAKEOVER_UNCONFIRMED', '原馆只能在自己经双边确认接管后办理入库',
+      { currentHolder: copy.currentHolder })
+  }
   if (transfer.condition === 'review') {
     return { ...advance(copy, 'needs-review', copy.owner, null), review: reviewFrom(transfer, now) }
   }
@@ -116,7 +138,10 @@ function participants(copy) {
   if (!transfer) {
     return [copy.owner]
   }
-  return [copy.owner, transfer.borrower, transfer.returnHub].filter(Boolean)
+  const handoverParties = transfer.bilateral
+    ? transfer.handovers.flatMap(handover => [handover.from, handover.to])
+    : []
+  return [copy.owner, transfer.borrower, transfer.returnHub, ...handoverParties].filter(Boolean)
 }
 
 export function eventParticipants(previous, next) {
@@ -148,12 +173,23 @@ export function applyOperation(copy, actor, envelope, directory, now) {
       return acceptReturn(copy, actor, body, transfer, now)
     case 'shelve':
       return shelve(copy, actor, transfer, now)
+    case 'surrender':
+      return surrender(copy, actor, body, now)
+    case 'takeover':
+      return takeover(copy, actor, body, now)
+    case 'prerecord':
+      return prerecord(copy, actor, body, now)
     default:
       throw new TypeError('未知的写操作')
   }
 }
 
+export { availableActions }
+
 export function operationReceipt(previous, next, envelope, now, policyRevision) {
+  if (['surrender', 'takeover', 'prerecord'].includes(envelope.action)) {
+    return { ...handoverReceipt(previous, next, envelope, now), policyRevision }
+  }
   const transfer = next.transfer ?? previous.transfer
   return {
     action: envelope.action,

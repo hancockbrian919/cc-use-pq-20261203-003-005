@@ -22,7 +22,7 @@ test('馆站签收和代收职责改变复本版本，并在原馆重启后继�
   assert.equal(signedIn.body.result.receipt.phase, 'loaned')
   assert.equal(signedIn.body.result.receipt.revision, 2)
   const hubView = (await hub.send('status', { copyId: copy.copyId })).body.result
-  assert.deepEqual(hubView.transfer, { id: copy.transferId })
+  assert.deepEqual(hubView.transfer, { id: copy.transferId, bilateral: false })
   assert.equal(hubView.role, 'eligible-return-hub')
   assert.equal(Object.hasOwn(hubView, 'currentHolder'), false)
   assert.equal(Object.hasOwn(hubView, 'label'), false)

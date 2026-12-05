@@ -2,6 +2,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { Fault } from '../federation/contract.js'
 import { commandDigest, hash } from '../federation/wire.js'
 import { applyOperation, eventParticipants, initialCopy, operationReceipt } from '../exchange/custody.js'
+import { handoverStatus } from '../exchange/handover.js'
 import { activityPage, copyView } from '../exchange/visibility.js'
 import { configure, statements, transaction } from './schema.js'
 import { eventHash, genesis, verifyRegister } from './integrity.js'
@@ -55,14 +56,68 @@ function storedReceipt(entry) {
   }
 }
 
-function retrieveReceipt(entry, intent) {
+const HANDOVER_ACTIONS = new Set(['surrender', 'takeover', 'prerecord'])
+
+function liveHandoverFor(entry, sql) {
+  const { receipt, next: recordedNext } = JSON.parse(entry.payload)
+  if (!HANDOVER_ACTIONS.has(receipt.action)) {
+    return null
+  }
+  const row = sql.copy.get(receipt.copyId)
+  const current = row && JSON.parse(row.state)
+  const liveTransfer = current?.transfer?.id === receipt.transferId ? current.transfer : null
+  let handover = liveTransfer?.handovers.find(item => item.id === receipt.handoverId)
+  if (!handover) {
+    const latest = sql.latestTransferEvent.get(receipt.transferId)
+    if (latest) {
+      const transfer = JSON.parse(latest.payload).next.transfer
+      handover = transfer.handovers.find(item => item.id === receipt.handoverId)
+    }
+    handover ??= recordedNext.transfer.handovers.find(item => item.id === receipt.handoverId)
+  }
+  if (handover.confirmedAt !== null) {
+    return {
+      handoverId: handover.id,
+      status: 'confirmed',
+      awaits: null,
+      reason: null,
+      confirmedAt: handover.confirmedAt,
+      currentHolder: handover.to,
+    }
+  }
+  const holderMoved = !liveTransfer || current.currentHolder !== handover.from
+  if (holderMoved) {
+    return {
+      handoverId: handover.id,
+      status: 'obsolete',
+      awaits: null,
+      reason: '责任已由另一次经双方确认的接管转移，本交接报告无法再接上',
+      confirmedAt: null,
+      currentHolder: liveTransfer ? current.currentHolder : recordedNext.currentHolder,
+    }
+  }
+  const state = handoverStatus(current, handover)
+  return {
+    handoverId: handover.id,
+    ...state,
+    confirmedAt: null,
+    currentHolder: current.currentHolder,
+  }
+}
+
+function withLiveHandover(result, entry, sql) {
+  const handover = liveHandoverFor(entry, sql)
+  return handover ? { ...result, handover } : result
+}
+
+function retrieveReceipt(entry, intent, sql) {
   if (!entry) {
     return null
   }
   if (JSON.parse(entry.payload).request.intent !== intent) {
     throw new Fault(409, 'MESSAGE_ID_CONFLICT', '该馆已使用此通信编号提交不同办理内容')
   }
-  return { receipt: storedReceipt(entry), repeated: true }
+  return withLiveHandover({ receipt: storedReceipt(entry), repeated: true }, entry, sql)
 }
 
 function saveOperation(sql, directory, actor, envelope, intent, previous, next, now) {
@@ -98,7 +153,12 @@ function saveOperation(sql, directory, actor, envelope, intent, previous, next, 
   if (sql.changeCopy.run(next.revision, JSON.stringify(next), next.id, previous.revision).changes !== 1) {
     throw new Error('复本版本更新失败')
   }
-  return { receipt: { ...receipt, intentDigest: intent, sequence, eventDigest }, repeated: false }
+  const entry = { payload: JSON.stringify({ next, receipt }) }
+  return withLiveHandover(
+    { receipt: { ...receipt, intentDigest: intent, sequence, eventDigest }, repeated: false },
+    entry,
+    sql,
+  )
 }
 
 export class Register {
@@ -125,7 +185,7 @@ export class Register {
     return transaction(db, true, () => {
       ensureActivePolicy(sql, this.policyHash)
       const intent = commandDigest(envelope)
-      const prior = retrieveReceipt(sql.message.get(actor.id, envelope.messageId), intent)
+      const prior = retrieveReceipt(sql.message.get(actor.id, envelope.messageId), intent, sql)
       if (prior) {
         return prior
       }
@@ -145,7 +205,8 @@ export class Register {
         if (!entry) {
           throw new Fault(404, 'RECEIPT_UNAVAILABLE', '该馆没有这笔通信的成功回执')
         }
-        return storedReceipt(entry)
+        const enriched = withLiveHandover({ receipt: storedReceipt(entry) }, entry, sql)
+        return enriched.handover ? { ...enriched.receipt, handover: enriched.handover } : enriched.receipt
       }
       if (action === 'status') {
         const row = decodeCopy(sql.copy.get(body.copyId))
@@ -157,7 +218,19 @@ export class Register {
         : sql.activity.all(actor.id, body.after, body.limit + 1)
       const events = rows.map(row => {
         const { receipt, request } = JSON.parse(row.payload)
-        return { ...receipt, sequence: row.sequence, sender: request.sender, occurredAt: receipt.acceptedAt }
+        return {
+          ...receipt,
+          sequence: row.sequence,
+          sender: request.sender,
+          occurredAt: receipt.acceptedAt,
+          ...(receipt.handoverId ? {
+            handoverId: receipt.handoverId,
+            fromStation: receipt.fromStation,
+            toStation: receipt.toStation,
+            handoverStatus: receipt.handoverStatus,
+            custodyTransferred: receipt.custodyTransferred,
+          } : {}),
+        }
       })
       return activityPage(events, body, actor)
     })

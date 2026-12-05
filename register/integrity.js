@@ -1,6 +1,7 @@
 import { canonical, hash } from '../federation/wire.js'
 import { isConsistentInspection } from '../exchange/inspection.js'
 import { eventParticipants, initialCopy } from '../exchange/custody.js'
+import { handoverStatus } from '../exchange/handover.js'
 
 export function genesis(audience) {
   return hash('library-custody-origin-v1', audience)
@@ -20,9 +21,46 @@ function equal(a, b) {
   return canonical(a) === canonical(b)
 }
 
+function checkHandover(previous, next, receipt, action) {
+  const transfer = next.transfer
+  check(transfer?.bilateral && previous.transfer?.id === transfer.id, '双边交接须挂在启用双边核对的调书记录上')
+  const handover = transfer.handovers.find(item => item.id === receipt.handoverId)
+  check(handover && handover.from === receipt.fromStation && handover.to === receipt.toStation,
+    '交接回执的两站或交接编号不吻合')
+  const prior = previous.transfer.handovers.find(item => item.id === receipt.handoverId) ?? null
+  check(handoverStatus(next, handover).status === receipt.handoverStatus, '交接状态与回执不一致')
+  check(receipt.custodyTransferred === (handover.confirmedAt !== null), '接管确认标记与交接状态不一致')
+  if (action === 'prerecord') {
+    check(handover.prerecordAt !== null && handover.surrenderAt === null && handover.takeoverAt === null
+      && handover.confirmedAt === null && next.currentHolder === previous.currentHolder
+      && next.phase === previous.phase, '提前记录不得改变保管责任或阶段')
+    return
+  }
+  if (action === 'surrender') {
+    check(handover.surrenderAt !== null, '交出报告未登记交出时间')
+    check(prior === null || prior.surrenderAt === null, '交出报告重复受理')
+  } else {
+    check(handover.takeoverAt !== null, '接管报告未登记接管时间')
+    check(prior === null || prior.takeoverAt === null, '接管报告重复受理')
+  }
+  if (handover.confirmedAt !== null) {
+    check(handover.surrenderAt !== null && handover.takeoverAt !== null
+      && next.currentHolder === handover.to && next.phase === 'returning'
+      && transfer.returnHub === handover.to && transfer.condition === handover.condition
+      && transfer.returnedAt === handover.confirmedAt, '双方确认后的责任转移不一致')
+  } else {
+    check(next.currentHolder === previous.currentHolder && next.phase === previous.phase,
+      '单边报告不得移动保管责任')
+  }
+}
+
 function checkCarry(previous, next, receipt, transfers, sequence) {
   const active = previous.transfer
   const transfer = next.transfer ?? active
+  if (['surrender', 'takeover', 'prerecord'].includes(receipt.action)) {
+    checkHandover(previous, next, receipt, receipt.action)
+    return
+  }
   if (receipt.action === 'inspect') {
     check(isConsistentInspection(previous, next, receipt), '书况核验状态不一致')
     return

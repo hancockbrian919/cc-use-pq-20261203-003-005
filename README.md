@@ -28,11 +28,39 @@ npm start -- --directory "$DEMO_DIR/directory.json" --relay-key "$DEMO_DIR/relay
 | --- | --- |
 | `dispatch` 发运 | 可外借复本的原馆确认调书单，借阅馆处于开放状态，目录中存在相应单向通道。原馆在借阅馆正式签收前仍承担台账责任。 |
 | `receive` 签收 | 指定借阅馆确认在途复本，成为当前保管馆。 |
-| `return` 归还 | 原馆、借阅馆或该笔调书约定的代收馆确认实际收到图书，操作馆成为当前保管馆。书况可登记为 `review`。 |
-| `shelve` 入库 | 原馆确认已经收到归还复本，完好复本恢复可借，待核书况进入隔离。 |
+| `return` 归还 | 原馆、借阅馆或该笔调书约定的代收馆确认实际收到图书，操作馆成为当前保管馆。书况可登记为 `review`。仅用于未启用双边核对的线路。 |
+| `surrender` 交出报告 | 双边核对线路上由当前持有馆（`fromStation`）登记交出，须指明 `handoverId`、接管馆（`toStation`）、书号与调书号。单边受理不转移责任。 |
+| `takeover` 接管报告 | 双边核对线路上由接管馆（`toStation`）登记实际接管。只有与同编号交出报告相互确认后，接力站才承认责任转移。可登记 `condition`。 |
+| `prerecord` 提前记录 | 接管馆在设备离线前记录自己看到的清点事实，不改变责任、不授予接管资格；线路改道或复本被留置后显示为失效，正式接管须重新取得与实际线路吻合的依据。 |
+| `shelve` 入库 | 原馆确认已经收到归还复本，完好复本恢复可借，待核书况进入隔离。双边线路上原馆须先经双方确认接管。 |
 | `inspect` 书况核验 | 原馆用原调书号登记隔离复本的书况单，`intact`、`repaired` 恢复可借，`unsafe` 停止借出。原馆内书况单号唯一。 |
 
 一次调书使用全台账唯一的 `transferId`。变更操作同时提交 `copyId` 和 `expectedRevision`，发运还带 `borrower`。归还可提供 `condition`，默认为 `intact`。书况核验还带 `inspectionId` 和 `finding`。从 `status` 查询最新版本，版本从零开始，成功变更后递增一位。
+
+## 双边核对交接
+
+联盟可在目录的馆际通道上以 `bilateral: true` 启用双边核对；未标记的通道保持原有单方 `return` 登记，两条路径互不影响。双边线路上，旧版直接 `return` 会被拒绝（`BILATERAL_RETURN_BLOCKED`），责任只能由交出与接管两份报告共同确认后转移。
+
+每份交接报告都用本馆可信通信签名，并明确针对哪本书（`copyId`）、哪笔流转（`transferId`）、哪两站（`fromStation`、`toStation`）和哪次交接（`handoverId`）。两站扫码登记错开也没关系：先到的一方只得到“已受理本馆报告”的回执，`status` 与回执里的 `handovers` 会列出该交接在等待谁（`awaits` 为 `fromStation` 或 `toStation`）、当前能否继续操作（`availableActions`）以及不能接上的原因（`reason`）。仅当同一 `handoverId` 的交出与接管互相吻合时，`custodyTransferred` 才为真、持有人才变更；编号不同的报告不会自动凑在一起。
+
+- **责任不回弹**：交接一经双方确认，后到的另一侧报告不能把已确定的责任拉回原位，交出方已不再持有时提交交出会被拒绝（`HANDOVER_FROM_NOT_HOLDER`）。
+- **退回与待核**：中转馆可把书退回出发馆或原馆；接管馆可在 `takeover` 时把书况登记为 `review`，原馆只能依据最后一次经证实的接管办理入库。
+- **提前记录**：第二段车次的接管馆可先 `prerecord` 整车清点看到的事实，随后设备离线。提前记录不授予接管资格；若第一段改道或复本被留置核验，记录转为 `obsolete` 并说明原因，正式接管必须重新引用与实际线路吻合的交接编号。
+- **补领区分两层结果**：通信补领（`receipt`）中原回执字段保持为“本馆报告受理时”的状态，另附 `handover` 块反映接力站当前确认的交接结果、等待对象与实际持有人，发送馆用原身份即可据此继续办理。
+- **争议可查**：`activity` 对每条交接报告给出 `handoverId`、两站、交接状态与是否已转移责任；调书关闭后仍可从回执与历史活动查清哪些报告仍待确认、为何不能接上。
+
+例如把下列消息正文另存为 `state/surrender.json`，由借阅馆登记交出。
+
+```json
+{
+  "copyId": "copy-river",
+  "expectedRevision": 2,
+  "transferId": "loan-river-one",
+  "handoverId": "handover-river-hill-1",
+  "fromStation": "garden-lib",
+  "toStation": "hill-lib"
+}
+```
 
 例如把下列消息正文另存为 `state/dispatch.json`，然后由合成的河馆发运复本。
 
@@ -55,7 +83,7 @@ node station/submit.js dispatch --settings "$DEMO_DIR/river-lib.json" --key "$DE
 
 ## 信任目录和台账
 
-目录绑定 `audience`、递增的 `revision`、馆站、单向通道及复本登记。馆站模式为 `active`、`return-only` 或 `suspended`。仅归还模式可归还、入库、核验书况和查询。每把密钥具有独立有效期及动作范围。建立调书时记录代收范围，之后仍按当前馆站和密钥的状态核验来信。修改目录后以更高版本重启服务，台账拒绝同版本的内容变化或回退，旧服务实例也会停止接受该台账的业务请求。
+目录绑定 `audience`、递增的 `revision`、馆站、单向通道及复本登记。馆站模式为 `active`、`return-only` 或 `suspended`。仅归还模式可归还、入库、核验书况和查询。通道可标记 `bilateral: true` 以启用双边核对交接，缺省为单方登记。每把密钥具有独立有效期及动作范围。建立调书时记录代收范围，之后仍按当前馆站和密钥的状态核验来信。修改目录后以更高版本重启服务，台账拒绝同版本的内容变化或回退，旧服务实例也会停止接受该台账的业务请求。
 
 馆站可用 `node tools/provision.js key --output state/member.pem` 生成签名键，交付登记的材料是输出的公钥。接力站签名键独立保存。可用 `node tools/provision.js check --directory state/directory.json` 验证目录，或用 `enroll --directory state/directory.json --packet state/entry.json --output state/next.json` 把新密钥加入已登记馆站，生成下一版目录。登记来件包含 `member`、`keyId`、`publicKey`、`starts`、`expires`、`actions`。时间均为 UTC Unix 毫秒。实际投用由联盟管理员经可信渠道核实馆站公钥及发放接力站公钥，私钥保留在持有人本机。
 

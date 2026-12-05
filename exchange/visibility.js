@@ -1,5 +1,6 @@
 import { Fault } from '../federation/contract.js'
-import { currentRights } from './custody.js'
+import { availableActions, currentRights } from './custody.js'
+import { handoverView } from './handover.js'
 
 function hidden() {
   return new Fault(404, 'COPY_UNAVAILABLE', '馆站无法访问该复本')
@@ -11,6 +12,7 @@ function addControlDetails(view, copy) {
     view.transfer = {
       id: transfer.id,
       borrower: transfer.borrower,
+      bilateral: transfer.bilateral,
       dispatchPolicy: transfer.dispatchPolicy,
       dispatchedAt: transfer.dispatchedAt,
       receivedAt: transfer.receivedAt,
@@ -39,7 +41,13 @@ export function copyView(row, actor, { historical = false } = {}) {
     phase: copy.phase,
   }
   if (rights[0] === 'eligible-return-hub') {
-    result.transfer = { id: copy.transfer.id }
+    result.transfer = { id: copy.transfer.id, bilateral: copy.transfer.bilateral }
+    if (copy.transfer.bilateral && ['loaned', 'returning'].includes(copy.phase)) {
+      result.handovers = copy.transfer.handovers
+        .filter(handover => handover.from === actor.id || handover.to === actor.id)
+        .map(handover => handoverView(copy, handover))
+      result.availableActions = availableActions(copy, actor)
+    }
     return result
   }
   result.currentHolder = copy.currentHolder
@@ -53,6 +61,10 @@ export function copyView(row, actor, { historical = false } = {}) {
     }
   }
   addControlDetails(result, copy)
+  if (copy.transfer?.bilateral && ['loaned', 'returning'].includes(copy.phase)) {
+    result.handovers = copy.transfer.handovers.map(handover => handoverView(copy, handover))
+    result.availableActions = availableActions(copy, actor)
+  }
   return result
 }
 
@@ -65,9 +77,16 @@ export function visibleEvent(event, actor) {
     revision: event.revision,
     phase: event.phase,
     occurredAt: event.occurredAt,
-    condition: event.condition,
+    ...(event.condition !== undefined ? { condition: event.condition } : {}),
     sender: event.sender === actor.id ? 'self' : 'participant',
     policyRevision: event.policyRevision,
+    ...(event.handoverId ? {
+      handoverId: event.handoverId,
+      fromStation: event.fromStation,
+      toStation: event.toStation,
+      handoverStatus: event.handoverStatus,
+      custodyTransferred: event.custodyTransferred,
+    } : {}),
     ...(event.action === 'inspect' ? {
       inspectionId: event.inspectionId,
       finding: event.finding,
